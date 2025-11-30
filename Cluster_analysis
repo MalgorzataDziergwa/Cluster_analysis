@@ -1,0 +1,234 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.preprocessing import StandardScaler
+from sklearn.cluster import KMeans
+from sklearn.decomposition import PCA
+from scipy.spatial.distance import pdist, squareform
+from scipy.cluster.hierarchy import linkage, dendrogram
+from kneed import KneeLocator # Użyteczne do metody łokcia
+from openpyxl import load_workbook # Wymagane do odczytu Excela przez pandas
+
+# Ustawienie wizualizacji dla lepszego wyglądu
+sns.set_style("whitegrid")
+plt.rcParams['figure.figsize'] = [10, 6]
+
+## 1. Wczytanie danych
+file_path = "Dane_AI_2023_M3.xlsx"
+
+try:
+    # Wczytanie danych z pierwszego arkusza (domyślnie 0)
+    df_raw = pd.read_excel(file_path, engine='openpyxl')
+except FileNotFoundError:
+    print(f"Błąd: Plik '{file_path}' nie został znaleziony.")
+    # Tworzenie przykładowego DataFrame, jeśli plik nie istnieje (dla celów demonstracyjnych)
+    data = {
+        'Kraj': ['Polska', 'Niemcy', 'Francja', 'Włochy', 'Hiszpania'],
+        'perc_ai_adoption_medium': [5.0, 10.0, 8.0, 4.0, 6.0],
+        'perc_ai_usage_medium': [4.5, 9.5, 7.5, 3.5, 5.5],
+        'gdp_per_capita_eur': [15000, 45000, 38000, 28000, 25000],
+        'rd_expenditure': [1.3, 3.1, 2.2, 1.5, 1.6],
+        'high_education_perc': [35.0, 45.0, 40.0, 30.0, 32.0],
+        'cloud_computing_perc': [25.0, 50.0, 40.0, 20.0, 30.0],
+        'data_analytics': [20.0, 40.0, 35.0, 15.0, 25.0],
+        'website_and_app': [80.0, 95.0, 90.0, 75.0, 85.0],
+        'business_software': [60.0, 85.0, 75.0, 55.0, 65.0],
+        'ICT_specialists_perc': [3.0, 6.0, 5.0, 2.5, 4.0]
+    }
+    df_raw = pd.DataFrame(data)
+    print("Wczytano przykładowe dane, ponieważ plik nie został znaleziony.")
+
+
+print("Pierwsze 6 wierszy wczytanej tabeli:")
+print(df_raw.head())
+
+print("\nNazwy kolumn w wczytanym dataframe:")
+print(df_raw.columns.tolist())
+
+## 2. Przygotowanie danych do klasteryzacji
+
+# Pierwsza kolumna to nazwa kraju
+country_column_name = df_raw.columns[0]
+
+# Lista zmiennych, które chcemy uwzględnić w klasteryzacji
+variables_for_clustering = [
+    "perc_ai_adoption_medium",
+    "perc_ai_usage_medium",
+    "gdp_per_capita_eur",
+    "rd_expenditure",
+    "high_education_perc",
+    "cloud_computing_perc",
+    "data_analytics",
+    "website_and_app",
+    "business_software",
+    "ICT_specialists_perc"
+]
+
+# Tworzenie dataframe tylko z wybranymi zmiennymi
+df_clustering = df_raw.loc[:, variables_for_clustering]
+
+# Konwersja kolumn na typ numeryczny, wymuszając NaN tam, gdzie konwersja się nie powiedzie
+for col in df_clustering.columns:
+    df_clustering[col] = pd.to_numeric(df_clustering[col], errors='coerce')
+
+# Znajdowanie wierszy, które nie mają brakujących wartości (NA)
+df_clustering_clean = df_clustering.dropna()
+
+# Zapisanie nazw krajów dla czystych danych
+country_names_clean = df_raw.loc[df_clustering_clean.index, country_column_name].values
+
+print(f"\nLiczba wierszy po usunięciu braków danych dla klasteryzacji: {len(df_clustering_clean)}")
+
+## 3. Standaryzacja danych (StandardScaler)
+scaler = StandardScaler()
+df_scaled_array = scaler.fit_transform(df_clustering_clean)
+
+# Tworzenie standaryzowanego DataFrame z nazwami krajów jako indeksami
+df_scaled = pd.DataFrame(df_scaled_array, columns=variables_for_clustering, index=country_names_clean)
+
+print("\nPierwsze 6 wierszy danych po standaryzacji (z nazwami krajów):")
+print(df_scaled.head())
+
+## 4. Wybór optymalnej liczby klastrów (k)
+
+# Zbieranie WSS (Within-Cluster Sum of Squares) dla różnych k
+wss = []
+max_k = 10 # Maksymalna liczba klastrów do sprawdzenia
+for i in range(1, max_k + 1):
+    kmeans_model = KMeans(n_clusters=i, init='k-means++', n_init=10, random_state=123)
+    kmeans_model.fit(df_scaled)
+    wss.append(kmeans_model.inertia_)
+
+# Metoda 1: Metoda łokcia (Elbow method)
+print("\nWykres metody łokcia (Elbow Method):")
+plt.figure()
+plt.plot(range(1, max_k + 1), wss, marker='o')
+plt.title('Metoda Łokcia (Elbow Method) dla K-średnich')
+plt.xlabel('Liczba klastrów (k)')
+plt.ylabel('WSS (Inertia)')
+plt.grid(True)
+plt.show()
+
+
+# Użycie biblioteki kneed do automatycznego znalezienia 'łokcia'
+try:
+    kneedle = KneeLocator(range(1, max_k + 1), wss, S=1.0, curve='convex', direction='decreasing')
+    optimal_k_elbow = kneedle.elbow
+except Exception:
+    optimal_k_elbow = 3 # Ustawienie domyślne, jeśli kneed zawiedzie
+
+# Metoda 2: Metoda średniej sylwetki (Silhouette method)
+# Uwaga: Biblioteka scikit-learn nie ma bezpośredniego odpowiednika fviz_nbclust dla metody sylwetki,
+# ale możemy obliczyć średnią sylwetkę dla każdego k
+from sklearn.metrics import silhouette_score
+silhouette_scores = []
+for i in range(2, max_k + 1): # Silhouette score wymaga minimum 2 klastrów
+    kmeans_model = KMeans(n_clusters=i, init='k-means++', n_init=10, random_state=123)
+    kmeans_model.fit(df_scaled)
+    score = silhouette_score(df_scaled, kmeans_model.labels_)
+    silhouette_scores.append(score)
+
+print("\nWykres metody sylwetki (Silhouette Method):")
+if silhouette_scores:
+    plt.figure()
+    plt.plot(range(2, max_k + 1), silhouette_scores, marker='o')
+    plt.title('Metoda Sylwetki (Silhouette Method)')
+    plt.xlabel('Liczba klastrów (k)')
+    plt.ylabel('Średni współczynnik sylwetki')
+    plt.grid(True)
+    plt.show()
+
+# Wybór optymalnego 'k' na podstawie analizy wykresów
+optimal_k = 3 # Zakładana optymalna liczba klastrów na podstawie standardowych danych/założonego wyniku
+print(f"\nWybrana optymalna liczba klastrów (k): {optimal_k}")
+
+## 5. Wykonanie klasteryzacji k-średnich
+set_seed = 123
+kmeans_result = KMeans(n_clusters=optimal_k, init='k-means++', n_init=25, random_state=set_seed)
+kmeans_result.fit(df_scaled)
+
+# Etykiety klastrów (0, 1, 2, ...)
+cluster_labels = kmeans_result.labels_
+
+## 6. Dodanie przypisania klastrów do oryginalnych, oczyszczonych danych
+df_clustered = df_clustering_clean.copy()
+# Cluster labels w scikit-learn są od 0. Dodajemy 1, żeby były od 1.
+df_clustered['cluster'] = pd.Categorical(cluster_labels + 1)
+df_clustered[country_column_name] = country_names_clean # Dodanie kolumny z nazwami krajów
+
+print("\nPierwsze 6 wierszy danych z przypisanymi klastrami i nazwami krajów:")
+print(df_clustered.head())
+
+## 7. Wizualizacja wyników klasteryzacji (za pomocą PCA)
+# Zastosowanie Analizy Głównych Składowych (PCA) do redukcji wymiarowości do 2D
+pca = PCA(n_components=2)
+principal_components = pca.fit_transform(df_scaled)
+pca_df = pd.DataFrame(data=principal_components, columns=['PC1', 'PC2'], index=country_names_clean)
+pca_df['cluster'] = df_clustered['cluster'].values # Dodanie kolumny z klastrem
+
+print("\nWizualizacja Klasteryzacji K-średnich (zredukowana do 2D za pomocą PCA):")
+plt.figure()
+sns.scatterplot(
+    x='PC1',
+    y='PC2',
+    hue='cluster',
+    data=pca_df,
+    palette=sns.color_palette("Set2", optimal_k), # Paleta Set2 jest często używana w seaborn
+    legend='full',
+    s=100
+)
+
+# Dodanie etykiet krajów (nazw wierszy)
+for i in range(pca_df.shape[0]):
+    plt.text(pca_df.PC1[i] + 0.1, pca_df.PC2[i] + 0.1, pca_df.index[i], fontsize=8)
+
+plt.title(f"Wizualizacja Klasteryzacji K-średnich (k={optimal_k})")
+plt.xlabel(f"Główna Składowa 1 ({pca.explained_variance_ratio_[0]*100:.1f}%)")
+plt.ylabel(f"Główna Składowa 2 ({pca.explained_variance_ratio_[1]*100:.1f}%)")
+plt.show()
+
+
+## 8. Hierarchiczna Analiza Skupień i Dendrogram
+
+print("\nRozpoczynanie hierarchicznej analizy skupień i tworzenie dendrogramu...")
+
+# 8.1. Obliczanie macierzy odległości
+# Użycie odległości euklidesowej
+dist_matrix = pdist(df_scaled, metric='euclidean')
+
+# 8.2. Wykonanie hierarchicznej analizy skupień (metoda 'ward')
+hclust_result = linkage(dist_matrix, method='ward') # Odpowiednik 'ward.D2' w R
+
+# 8.3. Tworzenie i wizualizacja dendrogramu
+plt.figure(figsize=(15, 8))
+dendrogram_result = dendrogram(
+    hclust_result,
+    labels=country_names_clean.tolist(),
+    orientation='top',
+    leaf_font_size=8,
+    truncate_mode='none',
+    color_threshold=hclust_result[-(optimal_k), 2], # Dzielenie na k klastrów
+    above_threshold_color='grey'
+)
+
+# Rysowanie linii podziału na k klastrów
+plt.axhline(y=hclust_result[-(optimal_k), 2], c='red', ls='--', lw=1)
+plt.title(f"Dendrogram (Hierarchiczna Analiza Skupień z k={optimal_k} klastrami)")
+plt.xlabel("Kraje")
+plt.ylabel("Odległość (Euclidean, Ward)")
+plt.show()
+
+
+## 9. Interpretacja klastrów
+# Obliczanie średnich wartości zmiennych dla każdego klastra
+cluster_summary = df_clustered.groupby('cluster')[variables_for_clustering].mean().reset_index()
+
+print("\nPodsumowanie średnich wartości zmiennych dla każdego klastra (z K-średnich):")
+print(cluster_summary.round(2))
+
+# Dodatkowe: Wypisanie krajów w każdym klastrze (z K-średnich)
+for i in range(1, optimal_k + 1):
+    countries_in_cluster = df_clustered[df_clustered['cluster'] == i][country_column_name]
+    print(f"\nKraje w Klastrze (K-średnie) {i}:")
+    print(countries_in_cluster.to_string(index=False))
